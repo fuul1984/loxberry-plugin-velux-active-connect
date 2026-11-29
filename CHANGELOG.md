@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.0 – KIG300/KIX300, sichere Migration und Cloud-Recovery (29.11.2026)
+
+Änderungen gegenüber der letzten offiziellen Version **1.5.0**; interne RC-Stände wurden zusammengefasst:
+
+- **Migration / Update-Sicherheit:** Kopplungen, HomeKit-Schlüssel, Signierdaten, Cloud-Tokens, Konfiguration, Mapping und UDP-Auswahl bei Updates erhalten; geschützte Snapshots und Validierung der Gateway-Identität.
+- **Installation:** HomeKit-Abhängigkeiten erst nach der Update-Rücksicherung prüfen. Eine funktionierende `aiohomekit`-Umgebung wiederverwenden statt sie unnötig neu zu installieren.
+- **KIG300 und KIX300:** Authentifizierte Diagnose bestehender Kopplungen auch bei mDNS-Problemen, sichere mehrdeutige Gerätezuordnung, stabilere Listener-/Watchdog-Starts.
+- **Local-first:** Direkte Statusrückmeldungen und HAP-Fenstersteuerung, Cloud-Fallback, VELUX-Automatik-Wiederaufnahme; keine Änderung der veröffentlichten UDP-Namen.
+- **Cloud-Ausfälle:** Teilantworten (z. B. nur 1 statt 23 Werte) verwerfen, letzten vollständigen Snapshot und UDP-Änderungscache bewahren. Heartbeat nach konfigurierbarer Fehlerschwelle 0, bei Erholung automatisch 1; lokaler Eventstream bleibt unabhängig.
+- **Loxone:** `mode` als 0/1/2 für `manual` bzw. `algo_disabled`, `algo_available`, `algo_active`; keine künstlichen Ersatzwerte.
+- **Oberfläche:** Lesbare mobile UDP-Auswahl, gatewayneutrale Fehlermeldungen und klare Statuswarnungen.
+- **Release:** Zentrale Version in `plugin.cfg`, aktualisierte DokuWiki-Seite und Regressionstests.
+
+**Praktische Bestätigung:** Installation/Upgrade und Steuerung unter 1.9.1, KIX300-Eventstream, Cloud-Heartbeat 0→1 und VELUX-Automatik. Ein vollständiger Neustart unmittelbar nach RC2 sowie die frische mehrdeutige KIG300-Multiaktor-Zuordnung bleiben ohne weiteren unabhängigen Test.
+
+---
+
 ## 1.5.0 – Lokaler Eventstream und direkte VELUX-Steuerung
 
 Änderungen gegenüber dem letzten offiziellen Stable-Release **1.1.0** (interne Testbuilds nicht einzeln aufgeführt):

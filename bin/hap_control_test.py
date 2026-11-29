@@ -3,7 +3,7 @@ import argparse,json,os,subprocess,sys,time
 from pathlib import Path
 CFG=Path(os.environ.get('LBPCONFIGDIR','/opt/loxberry/config/plugins/veluxactive'))
 DATA=Path(os.environ.get('LBPDATADIR','/opt/loxberry/data/plugins/veluxactive'))
-PAIR=CFG/'homekit_pairing.json'; CHARS=DATA/'event_characteristics.json'; ALIAS='velux_events'
+PAIR=CFG/'homekit_aio_pairing.json'; CHARS=DATA/'event_characteristics.json'; ALIAS='velux_events'
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from logutil import log
 
@@ -34,11 +34,8 @@ def write_position(value, aid=None):
     if not 0<=v<=100: raise RuntimeError('Position muss zwischen 0 und 100 liegen.')
     aid,iid=find_target(aid); cid=f'{aid}.{iid}'
     log(f'HAP CONTROL -> WRITE {cid} position.target={v}')
-    r=subprocess.run([sys.executable,'-m','homekit.put_characteristic','-f',str(PAIR),'-a',ALIAS,'-c',cid,str(v)],capture_output=True,text=True,timeout=30)
-    if r.returncode:
-        err=(r.stderr.strip() or r.stdout.strip() or f'Exit {r.returncode}')
-        log(f'HAP CONTROL FEHLER -> {cid} position.target={v}: {err}')
-        raise RuntimeError(err)
+    from aio_bridge import command
+    command('write',['--aid',str(aid),'--iid',str(iid),'--value',str(v)],timeout=45)
     out={'ok':True,'characteristic':cid,'name':'position.target','value':v,'time':int(time.time())}
     (DATA/'hap_control_status.json').write_text(json.dumps(out,indent=2,ensure_ascii=False),encoding='utf-8')
     log(f'HAP CONTROL OK -> {cid} position.target={v}; warte auf Eventstream-Rückmeldung')

@@ -1,5 +1,15 @@
 ====== VELUX Active Connect ======
 
+**VELUX Active Connect 2.0.0 FINAL** – KIG300 und KIX300, lokale HomeKit-/HAP-Verbindung und VELUX-Cloud. Version aus der plugin.cfg.
+
+===== Neu in Version 2.0.0 =====
+
+  * Geschützte Übernahme der bisherigen HomeKit/HAP-Kopplung und Zuordnung bei KIG300 und KIX300.
+  * KIX300-Kopplungsdiagnose authentifiziert bestehende Schlüssel auch dann, wenn mDNS derzeit nicht funktioniert; kein Reset nötig.
+  * Eventstream und UDP-Listener werden nach Update/Neustart als Benutzer ''loxberry'' betrieben.
+  * Smartphone-Ansicht der UDP Messages mit genau einer Checkbox und fünf gut lesbaren Feldern pro Wert.
+  * Loxone-UDP: ''manual'' und ''algo_disabled'' = ''0''; ''algo_available'' = ''1''; ''algo_active'' = ''2''.
+  * Bereits manuell festgelegte Zuordnungen behalten Vorrang; automatische Neu-Zuordnung erfolgt nur bei eindeutigem Nachweis.
 
 ===== Neu in Version 1.5.0 =====
 
@@ -12,11 +22,9 @@
   * HAP-Pairing benötigt die Gateway-IP, den HAP-Port (normalerweise 5001) und den HomeKit-Code nur bei der Kopplung; der Setup-Code wird nicht gespeichert.
   * UDP-Statusnamen und Steuerbefehle bleiben kompatibel.
 
-**Status:** Stable  
-**Version:** 1.5.0  
+**Status:** STABLE  
+**Version:** 2.0.0  
 **Minimum LoxBerry:** 4.0.0
-
-Version 1.1.0 bündelt die seit dem letzten offiziellen Stable-Release 1.0.0 vorgenommenen Verbesserungen an Sicherheit, Reboot-Robustheit, UDP, Logging und responsiver Weboberfläche.
 
 VELUX Active Connect verbindet VELUX ACTIVE / VELUX App Control mit LoxBerry und Loxone. Das Plugin erkennt Homes, Räume und Geräte über die verwendete VELUX-/Netatmo-Schnittstelle, liest Statuswerte aus und überträgt ausgewählte Werte per UDP an Loxone. Unterstützte Geräte können zusätzlich aus dem Plugin oder per UDP von Loxone gesteuert werden.
 
@@ -71,7 +79,7 @@ Die CGI-Seiten dienen der Oberfläche und interaktiven Aktionen. Periodische API
 
 ===== Installation =====
 
-  - ''VELUX_Active_Connect_v1.1.0.zip'' über die LoxBerry Pluginverwaltung installieren.
+  - Die Datei VELUX_Active_Connect_v2.0.0.zip aus dem offiziellen GitHub Release über die LoxBerry-Pluginverwaltung installieren. Vorher ein vollständiges LoxBerry-Backup erstellen.
   - **VELUX Active Connect** öffnen.
   - Unter **Einstellungen** die VELUX-Zugangsdaten eintragen.
   - Loxone Miniserver und UDP-Ports auswählen.
@@ -184,7 +192,7 @@ Beispiel:
 velux.heartbeat=1
 </code>
 
-''1'' bedeutet betriebsbereit. Ein Fehlerzustand wird entsprechend als ''0'' signalisiert, sofern Heartbeat aktiviert ist.
+''1'' bedeutet betriebsbereit bzw. temporärer Cloud-Fehler unter der konfigurierten Toleranzschwelle. Nach der eingestellten Anzahl aufeinanderfolgender temporärer Fehler (Standard 3, einstellbar 1–20) wird ''0'' gesendet; nicht-temporäre Auth-/Konfigurationsfehler führen direkt zu ''0''. Bei verworfenen unvollständigen Cloud-Abrufen wird ebenfalls der Heartbeat gesendet, die letzte vollständige Geräteliste bleibt erhalten; der Eventstream arbeitet unabhängig weiter, solange verbunden. Der Scheduler versucht beim nächsten Minutenlauf erneut abzurufen. Ein vollständiger Abruf setzt den Fehlerzähler auf 0 und sendet wieder Heartbeat 1. Heartbeat ist kein separater Nachweis der lokalen HomeKit-Verbindung.
 
 ===== Steuerung =====
 
@@ -221,7 +229,7 @@ Für den Steuerbefehl gilt ''\v=1'': Die vorhandene VELUX-Logik gibt die Automat
 
 VELUX liefert den Gerätemodus intern als Text. Das Plugin behält diesen Originalwert für Status/Diagnose bei, überträgt ''module.<gerät>.mode'' an Loxone jedoch numerisch:
 
-  * ''0'' = ''algo_disabled'' – Automatik deaktiviert
+  * ''0'' = ''algo_disabled'' oder ''manual'' – Automatik deaktiviert beziehungsweise manuell gesteuert
   * ''1'' = ''algo_available'' – Automatik freigegeben/verfügbar
   * ''2'' = ''algo_active'' – VELUX-Automatik aktuell aktiv
 
@@ -263,7 +271,7 @@ Für numerische Werte wird der jeweilige Wert hinter dem Gleichheitszeichen ausg
 velux.module.dachfenster_bad.position=50
 </code>
 
-Für ''velux.module.dachfenster_bad.mode=\v'' gilt: ''0'' = Automatik deaktiviert, ''1'' = Automatik verfügbar, ''2'' = Automatik aktiv.
+Für ''velux.module.dachfenster_bad.mode=\v'' gilt: ''0'' = ''manual''/''algo_disabled'', ''1'' = ''algo_available'', ''2'' = ''algo_active''.
 
 ===== Status =====
 
@@ -447,3 +455,52 @@ Großes Qualitäts-, Sicherheits-, Reboot- und WebUI-Update seit dem letzten off
 ==== 1.0.0 ====
 
 Erster finaler Stable-Release mit Home-/Geräteerkennung, UDP-Rückmeldungen, Steuerung, Gateway-Kopplung, Scheduler, Logging und VELUX-Automatik.
+
+===== HomeKit-Kopplung sichern und wiederherstellen (Testfunktion) =====
+
+Der zusätzliche Reiter **HomeKit** bietet:
+  * Gateway-Diagnose (mDNS, HAP-Port, sf, TCP, nur lesen)
+  * Kopplungsanalyse ohne Schlüsselanzeige
+  * Authentifizierten Verbindungstest bei vorhandener Kopplungsdatei
+  * Verschlüsselten Export/Import der lokalen HomeKit-Kopplung für LoxBerry-Neuinstallationen
+  * Anleitung zum gezielten HomeKit-Reset (keine automatische Rücksetzung)
+
+Die Datei ''pairing_pending.json'' gehört zur **Cloud-Gateway-Signierung**, nicht zur lokalen HomeKit-Kopplung. Ein Gateway mit ''sf=0'' ist bereits gekoppelt, aber nicht zwingend mit diesem Plugin. Die blosse Existenz einer Kopplungsdatei belegt noch keine erfolgreiche Verbindung.
+
+Vor einer Neuinstallation die komplette Plugin-Konfiguration sichern. HomeKit-Kopplungsdatei zusätzlich verschlüsselt exportieren und Backup-Passwort getrennt aufbewahren. Danach Datei importieren und die HAP-Verbindung authentifiziert prüfen. Bestehende Kopplungsdaten dürfen nicht überschrieben werden.
+
+Wenn bei ''sf=0'' alle lokalen und externen HomeKit-Schlüssel fehlen, ist der **manuelle HomeKit-Reset** der letzte Wiederherstellungsweg. Dazu am VELUX-Gateway die Zahnradtaste bis zum roten LED-Blinken gedrückt halten, loslassen und kurz erneut drücken. **Achtung:** HomeKit-Kopplung **und WLAN** gehen dabei verloren. Laut VELUX bleiben die Kopplungen der Fenster, Sonnenschutzprodukte, Sensoren und des Abwesenheitsschalters bestehen. WLAN anschliessend über die VELUX-App neu einrichten; danach HomeKit-Code, Eventstream, Loxone-UDP, Cloud und Automatik prüfen. Kein vollständiger Werksreset.
+
+Offizielle VELUX-Informationen: https://info.velux.ch/de-ch/velux-active-support
+
+Technische Details zur Kopplungswiederherstellung stehen in ''RELEASE_v2.0.0.md'' und in der HomeKit-Diagnose des Plugins.
+
+===== HomeKit-Diagnose ohne mDNS =====
+
+Eine fehlgeschlagene ''_hap._tcp''-/mDNS-Suche ist **kein Nachweis**, dass das bereits gekoppelte Gateway offline oder entkoppelt ist. Bei vorhandener vollständiger lokaler Kopplungsdatei prüft die Diagnose schreibgeschützt die authentifizierte Zubehörliste. Meldet sie z. B. //HomeKit-Kopplung weiterhin authentifiziert (3 Accessories)//, ist die Kopplung gültig; lediglich die erneute Netzwerkerkennung ist eingeschränkt. **Nicht neu koppeln und kein Reset durchführen.**
+
+===== Migration und Versionswechsel =====
+
+Bei bestehenden Installationen bleiben HomeKit-Kopplungsdaten, Signierschlüssel, Tokens, Konfiguration, UDP-Auswahl und manuelle Zuordnungen erhalten. Alte Zuordnungen werden nur bei nachgewiesener Gateway-/Controller-Identität und verifizierten lokalen Accessories weiterverwendet. Bei nicht eindeutiger Zuordnung erfolgt keine unsichere Direktsteuerung. Ein normales Update darf kein neues HomeKit-Pairing auslösen. Vor jedem Test-Upgrade ein vollständiges externes LoxBerry-Backup erstellen.
+
+Bei der Erstinstallation ohne eindeutige Gerätenamen oder eindeutige Bewegungsdaten muss die Zuordnung gegebenenfalls manuell bestätigt werden. Der erfolgreiche **Erhalt** einer bestehenden Zuordnung beweist keine automatische **Neu**-Zuordnung.
+
+===== Release 2.0.0: Updates, Heartbeat und Wiederherstellung =====
+
+**Upgrade von 1.5.0 oder einer 1.9.x-Testversion:** Ein LoxBerry-Backup erstellen, dann die veröffentlichte ZIP über die Pluginverwaltung installieren. Bestehende Cloud-Tokens, Signierdaten, HomeKit-Schlüssel, Gateway-Daten, UDP-Auswahl, Intervall- und Senderkonfiguration und Gerätezuordnungen werden beim normalen Upgrade bewahrt. Das Plugin überprüft bereits vorhandene HomeKit-Abhängigkeiten und installiert sie nur bei Bedarf. Bestehendes HomeKit **nicht zurücksetzen**.
+
+**Frische LoxBerry-Installation:** Liegt kein verwendbares Backup vor, müssen Zugangsdaten, Gateway-Kopplung und HomeKit-Verbindung neu eingerichtet werden. Ein Reset der VELUX-Hardware ist dafür nicht grundsätzlich nötig. Bereits in anderen HomeKit-Controllern gekoppelte Gateways ggf. anhand der Diagnose prüfen.
+
+**Heartbeat und Cloud-Störungen:** Bei einem unvollständigen VELUX-Cloud-Statusabruf (z. B. 1 statt 23 Werte) wird der Abruf verworfen. Letzte gültige Cloud-Gerätewerte bleiben stehen. Nach der konfigurierten Anzahl aufeinanderfolgender Fehler (standardmässig 3) wird ''velux.heartbeat=0'' gesendet. Der nächste Scheduler-Minutenlauf versucht die Abfrage erneut. Nach einem vollständigen Abruf geht der Heartbeat automatisch auf ''1'' zurück. Local-first-HAP-Eventstream und dessen UDP-Werte laufen unabhängig von der Cloud weiter, sofern die lokale Verbindung funktioniert.
+
+**Keine Ersatzwerte:** Für fehlende Cloud-Werte werden nicht künstlich ''-9999'' oder andere Platzhalter gesendet. Der letzte Regen- oder Automatikstatus kann bei Cloud-Ausfall veraltet sein; der Heartbeat kennzeichnet die unzuverlässige Cloud-Statusabfrage, nicht zwingend die lokale Gateway-Verfügbarkeit.
+
+**VELUX-Automatik:** Die lokale Fenstersteuerung kann VELUX-Automatikzustände beeinflussen. Die Wiederaufnahme erfolgt bei unterstützten Anlagen weiterhin über den Cloud-Befehl ''velux.cmd.velux_active.automation=1''. Loxone empfängt ''mode=0'' (manuell/deaktiviert), ''mode=1'' (verfügbar), ''mode=2'' (aktiv). Automatik-Schliess-/Öffnungsvorgänge werden über den lokalen Eventstream als Positionsänderung gemeldet.
+
+**Sicherheit bei KIG300-Multiaktor-Zuordnung:** Bei mehrdeutiger lokaler Zuordnung wird nicht geraten; vorhandene manuelle Zuordnungen haben Vorrang. Falls die automatische Zuordnung nicht eindeutig gelingt, kann sie in der Oberfläche geprüft und manuell zugewiesen werden.
+
+**Einschränkungen der Release-Abnahme:** Die Neuinstallation eines frisch aufgesetzten KIG300 mit mehrdeutiger Multiaktor-Konfiguration ist noch nicht unabhängig bestätigt. Für KIX300 wurden Upgrade, Direktsteuerung, UDP, Cloud-Heartbeat mit realem Teilabruf und Recovery praktisch bestätigt; ein vollständiger LoxBerry-Neustart unmittelbar unter 1.9.1 RC2 ist noch ausstehend.
+
+**GitHub und Download:** https://github.com/fuul1984/loxberry-plugin-velux-active-connect/releases/tag/v2.0.0
+
+**Automatische Updates:** Die in der zentralen ''plugin.cfg'' hinterlegten AutoUpdate-Adressen zeigen auf ''release.cfg'' und ''prerelease.cfg'' des GitHub-Repositories. Die Feed-Version muss erst nach dem erfolgreichen Upload des zugehörigen Release-Archivs umgestellt werden.

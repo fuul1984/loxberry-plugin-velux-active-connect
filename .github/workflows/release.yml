@@ -2,135 +2,95 @@ name: Build Release
 
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
+    tags: ['v*']
+    paths: ['plugin.cfg']
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: velux-publish-release
+  cancel-in-progress: false
+
 jobs:
   release:
+    if: startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Release VELUX Active Connect v2.0.0 FINAL'))
     runs-on: ubuntu-latest
-
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Determine version
-        id: version
+      - uses: actions/checkout@v4
+      - name: Build and verify release archive
         shell: bash
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Building VELUX Active Connect v$VERSION"
-
-      - name: Verify plugin version
-        shell: bash
-        run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          PLUGIN_VERSION="$(grep '^VERSION=' plugin.cfg | cut -d= -f2)"
-
-          echo "Git tag version: $VERSION"
-          echo "plugin.cfg version: $PLUGIN_VERSION"
-
-          if [ "$VERSION" != "$PLUGIN_VERSION" ]; then
-            echo "ERROR: Tag version and plugin.cfg VERSION do not match."
-            exit 1
-          fi
-
-      - name: Set executable permissions
-        shell: bash
-        run: |
-          chmod +x postinstall.sh || true
-          chmod +x postupgrade.sh || true
-          chmod +x preupgrade.sh || true
-          chmod +x preremove.sh || true
-
-          find bin -type f \( -name "*.py" -o -name "*.sh" -o -name "*.pl" \) \
-            -exec chmod +x {} \;
-
-          chmod +x webfrontend/htmlauth/index.cgi || true
-
-      - name: Check Python syntax
-        shell: bash
-        run: |
-          find bin -type f -name "*.py" -print0 | xargs -0 -n1 python3 -m py_compile
-
-      - name: Check shell syntax
-        shell: bash
-        run: |
-          for file in \
-            postinstall.sh \
-            postupgrade.sh \
-            preupgrade.sh \
-            preremove.sh \
-            bin/control_watchdog.sh \
-            bin/install_dependencies.sh
-          do
-            if [ -f "$file" ]; then
-              echo "Checking $file"
-              bash -n "$file"
-            fi
-          done
-
-      - name: Build LoxBerry plugin ZIP
-        shell: bash
-        run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          PACKAGE="VELUX_Active_Connect_v${VERSION}.zip"
-          BUILD_DIR="build/VELUX_Active_Connect_v${VERSION}"
-
+          set -euo pipefail
+          VERSION=$(grep '^VERSION=' plugin.cfg | cut -d= -f2)
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          TAG="v$VERSION"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then test "$GITHUB_REF_NAME" = "$TAG"; fi
+          PACKAGE="VELUX_Active_Connect_v$VERSION.zip"
+          BUILD_DIR="build/VELUX_Active_Connect_v$VERSION"
+          export VERSION TAG PACKAGE BUILD_DIR
+          printf 'VERSION=%s\nTAG=%s\nPACKAGE=%s\n' "$VERSION" "$TAG" "$PACKAGE" >> "$GITHUB_ENV"
+          chmod +x postinstall.sh postupgrade.sh preupgrade.sh preremove.sh
+          find bin -type f \( -name '*.py' -o -name '*.sh' -o -name '*.pl' \) -exec chmod +x {} \;
+          chmod +x webfrontend/htmlauth/*.cgi
+          find bin -type f -name '*.py' -print0 | xargs -0 -n1 python3 -m py_compile
+          find bin -type f -name '*.sh' -print0 | xargs -0 -n1 bash -n
+          for f in postinstall.sh postupgrade.sh preupgrade.sh preremove.sh; do bash -n "$f"; done
           rm -rf build
-          rm -f "${PACKAGE}"
-
-          mkdir -p "${BUILD_DIR}"
-
-          rsync -a \
-            --exclude=".git" \
-            --exclude=".github" \
-            --exclude="build" \
-            --exclude="*.zip" \
-            --exclude="__pycache__" \
-            --exclude="*.pyc" \
-            --exclude="GITHUB_SETUP.md" \
-            ./ "${BUILD_DIR}/"
-
-          echo "Build directory contents:"
-          find "${BUILD_DIR}" -maxdepth 3 -type f | sort
-
-          test -f "${BUILD_DIR}/plugin.cfg"
-          test -f "${BUILD_DIR}/postinstall.sh"
-          test -f "${BUILD_DIR}/bin/worker.py"
-          test -f "${BUILD_DIR}/webfrontend/htmlauth/index.cgi"
-
-          cd build
-          zip -r "../${PACKAGE}" "VELUX_Active_Connect_v${VERSION}"
-          cd ..
-
-          echo "Created ${PACKAGE}"
-
-          unzip -t "${PACKAGE}"
-
-          echo "Checking ZIP structure..."
-          unzip -l "${PACKAGE}"
-
-          unzip -l "${PACKAGE}" | grep -q \
-            "VELUX_Active_Connect_v${VERSION}/plugin.cfg"
-
-          unzip -l "${PACKAGE}" | grep -q \
-            "VELUX_Active_Connect_v${VERSION}/postinstall.sh"
-
-          unzip -l "${PACKAGE}" | grep -q \
-            "VELUX_Active_Connect_v${VERSION}/bin/worker.py"
-
-          echo "LoxBerry plugin ZIP structure OK."
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          name: VELUX Active Connect v${{ steps.version.outputs.version }}
-          tag_name: ${{ github.ref_name }}
-          generate_release_notes: true
-          prerelease: true
-          files: |
-            VELUX_Active_Connect_v${{ steps.version.outputs.version }}.zip
+          mkdir -p "$BUILD_DIR"
+          rsync -a --exclude=.git --exclude=.github --exclude=build --exclude='*.zip' --exclude=__pycache__ --exclude='*.pyc' --exclude=GITHUB_SETUP.md --exclude='TESTBUILD*' --exclude='TEST_REPORT_*' --exclude='TESTPROTOKOLL_*' --exclude='RELEASE_CANDIDATE_*' ./ "$BUILD_DIR/"
+          for f in release.cfg prerelease.cfg; do
+            printf '[AUTOUPDATE]\nVERSION=%s\nARCHIVEURL=https://github.com/%s/releases/download/%s/%s\nINFOURL=https://github.com/%s/releases/tag/%s\n' "$VERSION" "$GITHUB_REPOSITORY" "$TAG" "$PACKAGE" "$GITHUB_REPOSITORY" "$TAG" > "$BUILD_DIR/$f"
+          done
+          for f in plugin.cfg postinstall.sh postupgrade.sh preupgrade.sh bin/worker.py bin/aio_hap.py bin/install_aio_hap.sh bin/hap_migration_worker.py webfrontend/htmlauth/index.cgi; do test -f "$BUILD_DIR/$f"; done
+          (cd build && zip -qr "../$PACKAGE" "VELUX_Active_Connect_v$VERSION")
+          unzip -t "$PACKAGE"
+      - name: Publish stable release and check asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists: verifying published asset, no overwrite"
+          else
+            if git ls-remote --exit-code origin "refs/tags/$TAG" >/dev/null 2>&1; then
+              git fetch origin "refs/tags/$TAG"
+              test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$GITHUB_SHA"
+            fi
+            NOTES="RELEASE_$TAG.md"
+            test -f "$NOTES"
+            gh release create "$TAG" "$PACKAGE" --target "$GITHUB_SHA" --title "VELUX Active Connect $TAG – FINAL" --notes-file "$NOTES" --latest
+          fi
+          git fetch origin "refs/tags/$TAG"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$GITHUB_SHA"
+          gh release view "$TAG" --json isDraft,isPrerelease --jq '(.isDraft == false and .isPrerelease == false)' | grep -qx true
+          mkdir -p "$RUNNER_TEMP/velux-release-download"
+          gh release download "$TAG" --pattern "$PACKAGE" --dir "$RUNNER_TEMP/velux-release-download"
+          # Compare content and file modes, not ZIP creation timestamps (retry-safe).
+          python3 - "$PACKAGE" "$RUNNER_TEMP/velux-release-download/$PACKAGE" <<'PY'
+          import sys, zipfile
+          def contents(p):
+              with zipfile.ZipFile(p) as z:
+                  assert z.testzip() is None
+                  return {i.filename: (z.read(i), i.external_attr >> 16) for i in z.infolist() if not i.is_dir()}
+          assert contents(sys.argv[1]) == contents(sys.argv[2]), 'Released archive differs from the source build'
+          PY
+      - name: Activate AutoUpdate only after release verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          # Avoid modifying feeds if a new commit or release has appeared meanwhile.
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          git switch -C main origin/main
+          for f in release.cfg prerelease.cfg; do
+            unzip -p "$PACKAGE" "VELUX_Active_Connect_v$VERSION/$f" > "$f"
+          done
+          git add release.cfg prerelease.cfg
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Activate VELUX AutoUpdate $TAG after verified release"
+            git push origin main
+          fi

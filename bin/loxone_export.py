@@ -93,9 +93,9 @@ def build():
         f"# Virtueller UDP-Ausgang Adresse: {udp_address}",
         "# In Loxone Config 'Verbindung nach Senden schließen' aktivieren.",
         f"# Befehls-Präfix: {cmd_prefix}",
-        "# Alle Befehle verwenden \\v als Loxone-Ausgangswert.",
-        "# AUF/STOP/ZU: \\v=1; POSITION: \\v=0-100.",
-        f"# VELUX-Automatik: {cmd_prefix}.velux_active.automation=\\v (1 = Automatik freigeben)",
+        "# Alle Befehle verwenden <v> als Loxone-Ausgangswert.",
+        "# AUF/STOP/ZU: <v>=1; POSITION: <v>=0-100.",
+        f"# VELUX-Automatik: {cmd_prefix}.velux_active.automation=<v> (1 = Automatik freigeben)",
         ""
     ]
     for d in devices:
@@ -103,16 +103,16 @@ def build():
         name=d.get("name") or key
         cmd_lines += [
             f"[{name}]",
-            f"AUF={cmd_prefix}.{key}.open=\\v",
-            f"STOP={cmd_prefix}.{key}.stop=\\v",
-            f"ZU={cmd_prefix}.{key}.close=\\v",
-            f"POSITION={cmd_prefix}.{key}.position=\\v",
+            f"AUF={cmd_prefix}.{key}.open=<v>",
+            f"STOP={cmd_prefix}.{key}.stop=<v>",
+            f"ZU={cmd_prefix}.{key}.close=<v>",
+            f"POSITION={cmd_prefix}.{key}.position=<v>",
             ""
         ]
 
     cmd_lines += [
         "[VELUX Automatik]",
-        f"AUTOMATIK={cmd_prefix}.velux_active.automation=\\v",
+        f"AUTOMATIK={cmd_prefix}.velux_active.automation=<v>",
         "# Wert 1 gibt die VELUX-Automatik wieder frei.",
         ""
     ]
@@ -134,14 +134,14 @@ def build():
         key=d.get("udp_key") or d.get("id")
         name=d.get("name") or key
         for label,msg in [
-            ("AUF",f"{cmd_prefix}.{key}.open=\\v"),
-            ("STOP",f"{cmd_prefix}.{key}.stop=\\v"),
-            ("ZU",f"{cmd_prefix}.{key}.close=\\v"),
-            ("POSITION",f"{cmd_prefix}.{key}.position=\\v"),
+            ("AUF",f"{cmd_prefix}.{key}.open=<v>"),
+            ("STOP",f"{cmd_prefix}.{key}.stop=<v>"),
+            ("ZU",f"{cmd_prefix}.{key}.close=<v>"),
+            ("POSITION",f"{cmd_prefix}.{key}.position=<v>"),
         ]:
-            hint="Loxone-Wert \\v; 1 senden" if label!="POSITION" else "Loxone-Analogwert \\v; 0-100"
+            hint="Loxone-Wert <v>; 1 senden" if label!="POSITION" else "Loxone-Analogwert <v>; 0-100"
             w.writerow([name,label,msg,udp_address,hint])
-    w.writerow(["VELUX Automatik","AUTOMATIK",f"{cmd_prefix}.velux_active.automation=\\v",udp_address,"Loxone-Wert \\v; 1 = Automatik freigeben"])
+    w.writerow(["VELUX Automatik","AUTOMATIK",f"{cmd_prefix}.velux_active.automation=<v>",udp_address,"Loxone-Wert <v>; 1 = Automatik freigeben"])
     commands_csv=sio.getvalue()
 
     # XML-like snippet for copy/paste/reference, not pretending to be a native Loxone project file
@@ -158,12 +158,12 @@ def build():
         key=d.get("udp_key") or d.get("id")
         name=str(d.get("name") or key).replace("&","&amp;").replace('"',"&quot;")
         xml.append(f'    <Device name="{name}" key="{key}">')
-        xml.append(f'      <Command name="AUF">{cmd_prefix}.{key}.open=\\v</Command>')
-        xml.append(f'      <Command name="STOP">{cmd_prefix}.{key}.stop=\\v</Command>')
-        xml.append(f'      <Command name="ZU">{cmd_prefix}.{key}.close=\\v</Command>')
-        xml.append(f'      <Command name="POSITION">{cmd_prefix}.{key}.position=\\v</Command>')
+        xml.append(f'      <Command name="AUF">{cmd_prefix}.{key}.open=<v></Command>')
+        xml.append(f'      <Command name="STOP">{cmd_prefix}.{key}.stop=<v></Command>')
+        xml.append(f'      <Command name="ZU">{cmd_prefix}.{key}.close=<v></Command>')
+        xml.append(f'      <Command name="POSITION">{cmd_prefix}.{key}.position=<v></Command>')
         xml.append("    </Device>")
-    xml.append(f'    <Automation>{cmd_prefix}.velux_active.automation=\\v</Automation>')
+    xml.append(f'    <Automation>{cmd_prefix}.velux_active.automation=<v></Automation>')
     xml.append("  </Commands>")
     xml.append("</VeluxActiveLoxoneExport>")
 

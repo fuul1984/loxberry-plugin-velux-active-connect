@@ -234,6 +234,7 @@ def udp_value(key, value):
     if str(key).startswith("module.") and str(key).endswith(".mode"):
         return {
             "algo_disabled": 0,
+            "manual": 0,
             "algo_available": 1,
             "algo_active": 2,
         }.get(str(value), value)
@@ -285,7 +286,8 @@ def send_udp(cfg, values, heartbeat):
     r=subprocess.run([str(helper),"send",str(msno),str(port),prefix], input=json.dumps(payload,ensure_ascii=False), capture_output=True,text=True,timeout=30)
     if r.returncode != 0:
         raise RuntimeError("LoxBerry UDP: "+(r.stderr.strip() or r.stdout.strip() or "unbekannter Fehler"))
-    if mode=="changed":
+    if mode=="changed" and values:
+        # Heartbeat-only failure cycles must not erase the last value cache.
         # Update cache only after a successful send. First run (or cache deletion)
         # therefore sends every enabled value once as an initial synchronization.
         save(UDP_LAST,{"boot_id":boot_id,"values":current},0o600)
@@ -307,8 +309,13 @@ def heartbeat_threshold(cfg):
     except (TypeError, ValueError):
         return 3
 
+class IncompleteCloudResponse(RuntimeError):
+    """A sudden reduction of previously complete Cloud data."""
+
 def is_transient_cloud_error(exc):
     """Only short-lived cloud/network failures are tolerated for heartbeat purposes."""
+    if isinstance(exc, IncompleteCloudResponse):
+        return True
     text=f"{type(exc).__name__}: {exc}".lower()
     transient_markers=(
         "zeitüberschreitung", "timeout", "timed out", "netzwerkfehler",
@@ -387,6 +394,9 @@ def main(force=False, force_login=False):
                 log(f"homestatus FEHLER {home.get('name',hid)}: {e}")
         save(RAW_STATUS,statuses,0o600)
         state=flatten(raw,statuses)
+        # Keep a true pre-overlay Cloud snapshot for movement correlation.
+        # apply_local_first mutates state in-place, so a simple alias is wrong.
+        raw_cloud_state={'devices':state.get('devices',[]),'values':dict(state.get('values',{}))}
         state=apply_local_first(state,cfg)
         value_count=len(state.get("values",{}))
         device_count=len(state.get("devices",[]))
@@ -396,7 +406,7 @@ def main(force=False, force_login=False):
                 body=(status.get("body") or {}) if isinstance(status,dict) else {}
                 home=(body.get("home") or {}) if isinstance(body,dict) else {}
                 status_summary.append(f"home={hid}:modules={len(home.get('modules') or [])},rooms={len(home.get('rooms') or [])},error={'ja' if bool(status.get('error')) else 'nein'}")
-            log(f"KIG300 DIAG: UNVOLLSTAENDIGER ABRUF devices={device_count}, values={value_count}; " + "; ".join(status_summary))
+            log(f"VELUX CLOUD DIAG: UNVOLLSTAENDIGER ABRUF devices={device_count}, values={value_count}; " + "; ".join(status_summary))
 
         # Never replace a previously complete actor/state snapshot with a sudden,
         # clearly incomplete cloud response. This was observed on KIG 300 as
@@ -410,9 +420,28 @@ def main(force=False, force_login=False):
         if previous.get("ok") is True and (sudden_value_drop or sudden_device_drop):
             reason=(f"unvollständiger VELUX-Abruf verworfen: vorher {prev_devices} Geräte/{prev_values} Werte, "
                     f"jetzt {device_count} Geräte/{value_count} Werte")
-            log("KIG300 SCHUTZ: "+reason+"; letzte vollständige state.json bleibt erhalten")
-            save(RUN,{"started_at":started,"timestamp":started,"finished_at":time.time(),"ok":False,"api_ok":False,"partial_data":True,"error":reason},0o644)
+            log("VELUX CLOUD SCHUTZ: "+reason+"; letzte vollständige state.json bleibt erhalten")
+            heartbeat_value, hb_count, hb_threshold, hb_transient = heartbeat_on_error(cfg, IncompleteCloudResponse(reason))
+            # Send only the health telegram; never publish rejected Cloud values
+            # or overwrite the last complete state / device mapping.
+            udp_error = ""
+            try:
+                send_udp(cfg, {}, heartbeat_value)
+            except Exception as udp_e:
+                udp_error = str(udp_e)
+                log("Heartbeat-Fehler: "+udp_error)
+            save(RUN,{"started_at":started,"timestamp":started,"finished_at":time.time(),"ok":False,"api_ok":False,"partial_data":True,"error":reason,"heartbeat_error_count":hb_count,"heartbeat_error_threshold":hb_threshold,"heartbeat_error_transient":hb_transient,"heartbeat_value":heartbeat_value,"udp_error":udp_error},0o644)
+            sys.stderr.write(reason+"\n")
             return 3
+        # Passive, conservative HAP auto mapping is a separate best-effort step.
+        # Never let it turn an otherwise successful Cloud refresh into a failure.
+        if (cfg.get('eventstream') or {}).get('enabled',False):
+            try:
+                from hap_mapping import correlate_cloud_positions
+                learned=correlate_cloud_positions(DATA,raw_cloud_state)
+                if learned: log('HAP AUTO MAP -> eindeutige Zuordnung nach zwei unabhängigen Bewegungen bestätigt')
+            except Exception as mapping_e:
+                log('HAP AUTO MAP WARNUNG -> '+type(mapping_e).__name__)
         # Verbose RAW/WERT diagnostics are intentionally suppressed in normal operation.
         heartbeat_on_success()
         state.update({"ok":True,"timestamp":int(time.time()),"duration_ms":int((time.time()-started)*1000),"error":"","token_source":token_source,"heartbeat_error_count":0,"heartbeat_error_threshold":heartbeat_threshold(cfg)})
@@ -467,7 +496,7 @@ def locked_main():
         try:
             fcntl.flock(apifh.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:
-            log("KIG300 API-SCHUTZ: Steuerung/API-Zugriff aktiv - Worker wird auf den nächsten Lauf verschoben")
+            log("VELUX API-SCHUTZ: Steuerung/API-Zugriff aktiv - Worker wird auf den nächsten Lauf verschoben")
             return 75
         return main("--force" in sys.argv, "--force-login" in sys.argv)
     finally:

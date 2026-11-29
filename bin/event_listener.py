@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-import json,os,re,signal,subprocess,sys,time
+import json,os,re,signal,subprocess,sys,time,tempfile
 from pathlib import Path
+from hap_pairing_store import inspect as inspect_hap_pair
+from hap_mapping import cloud_actors, hap_targets, valid_mapping, auto_map, atomic_json, pairing_fingerprint, persist_auto_mapping, observe_hap_movement
 CFG=Path(os.environ.get('LBPCONFIGDIR','/opt/loxberry/config/plugins/veluxactive')); DATA=Path(os.environ.get('LBPDATADIR','/opt/loxberry/data/plugins/veluxactive')); LOG=Path(os.environ.get('LBPLOGDIR','/opt/loxberry/log/plugins/veluxactive'))
-PAIR=CFG/'homekit_pairing.json'; CHARS=DATA/'event_characteristics.json'; STATUS=DATA/'event_status.json'; PID=DATA/'event_listener.pid'; CONFIG=CFG/'config.json'; STATE=DATA/'state.json'; UDP_LAST=DATA/'udp_last_sent.json'; ALIAS='velux_events'; MAPPING=DATA/'hap_device_mapping.json'; LEARN=DATA/'hap_mapping_pending.json'; LOCAL=DATA/'local_values.json'; LOCALMAP=DATA/'hap_local_mapping.json'
+PAIR=CFG/'homekit_aio_pairing.json'; CHARS=DATA/'event_characteristics.json'; STATUS=DATA/'event_status.json'; PID=DATA/'event_listener.pid'; CONFIG=CFG/'config.json'; STATE=DATA/'state.json'; UDP_LAST=DATA/'udp_last_sent.json'; ALIAS='velux_events'; MAPPING=DATA/'hap_device_mapping.json'; LEARN=DATA/'hap_mapping_pending.json'; MANUAL_LEARN=DATA/'hap_manual_learning.json'; LOCAL=DATA/'local_values.json'; LOCALMAP=DATA/'hap_local_mapping.json'
 STOP=False; CHILD=None
 EVENT_VALUES={}
 
@@ -22,9 +24,11 @@ def stop(sig=None,frame=None):
 signal.signal(signal.SIGTERM,stop); signal.signal(signal.SIGINT,stop)
 
 def load_ids():
+    if inspect_hap_pair(PAIR)['state']!='plausible':
+        raise RuntimeError('Eventstream deaktiviert: HomeKit-Schlüssel fehlen oder sind unvollständig. Kopplungsanalyse verwenden, keine Schlüssel löschen.')
     try:
         chars=json.loads(CHARS.read_text(encoding='utf-8'))
-        ids=[x['id'] for x in chars if isinstance(x,dict) and x.get('id')]
+        ids=[x['id'] for x in chars if isinstance(x,dict) and x.get('id') and 'ev' in str(x.get('permissions','')).lower()]
         if ids:
             return ids
     except Exception:
@@ -42,7 +46,7 @@ def load_ids():
         raise RuntimeError('Automatische Eventstream-Initialisierung fehlgeschlagen: '+(r.stderr.strip() or r.stdout.strip() or 'unbekannter Fehler'))
     try:
         chars=json.loads(CHARS.read_text(encoding='utf-8'))
-        ids=[x['id'] for x in chars if isinstance(x,dict) and x.get('id')]
+        ids=[x['id'] for x in chars if isinstance(x,dict) and x.get('id') and 'ev' in str(x.get('permissions','')).lower()]
     except Exception as e:
         raise RuntimeError('Automatische Eventstream-Initialisierung lieferte keine gültigen Characteristics: '+str(e))
     if not ids:
@@ -121,8 +125,8 @@ def normalize_local_value(name, raw):
         return 1 if str(raw).strip().lower()=='true' else 0
     try:
         x=float(raw)
-        if n=='relative-humidity.current' and 0 <= x <= 1:
-            x*=100.0
+        # HomeKit current-relative-humidity is already a percentage (0..100).
+        # Converting 0.5 into 50 would silently corrupt low-humidity readings.
         return int(x) if x.is_integer() else round(x,3)
     except (TypeError,ValueError):
         return raw
@@ -137,7 +141,9 @@ def local_candidates(name):
     aliases={
         'temperature.current': ('temperature',),
         'relative-humidity.current': ('humidity',),
+        'humidity.current': ('humidity',),
         'carbon-dioxide.level': ('co2',),
+        'co2.current': ('co2',),
         'light-level.current': ('lux','light'),
         'current-ambient-light-level': ('lux','light'),
         'battery-level': ('battery','battery_level'),
@@ -161,7 +167,7 @@ def resolved_local_key(cid, name, aid):
     if not isinstance(mapping,dict): mapping={}
     mapping[str(cid)]={'key':key,'name':name,'aid':aid,'method':'unique_cloud_value','mapped_at':int(time.time())}
     LOCALMAP.parent.mkdir(parents=True,exist_ok=True)
-    tmp=LOCALMAP.with_suffix('.json.tmp'); tmp.write_text(json.dumps(mapping,indent=2,ensure_ascii=False),encoding='utf-8'); os.chmod(tmp,0o664); tmp.replace(LOCALMAP)
+    tmp=LOCALMAP.with_suffix('.json.tmp'); tmp.write_text(json.dumps(mapping,indent=2,ensure_ascii=False),encoding='utf-8'); os.chmod(tmp,0o600); tmp.replace(LOCALMAP)
     log(f'LOCAL MAP -> {cid} {name} = {key} (eindeutig automatisch)')
     return key
 
@@ -187,7 +193,7 @@ def save_local_value(key, value, cid, name, aid):
     vals[key]={'value':value,'timestamp':int(time.time()),'characteristic':cid,'name':name,'aid':aid,'source':'EVENTSTREAM'}
     data={'updated_at':int(time.time()),'values':vals}
     LOCAL.parent.mkdir(parents=True,exist_ok=True)
-    tmp=LOCAL.with_suffix('.json.tmp'); tmp.write_text(json.dumps(data,indent=2,ensure_ascii=False),encoding='utf-8'); os.chmod(tmp,0o664); tmp.replace(LOCAL)
+    tmp=LOCAL.with_suffix('.json.tmp'); tmp.write_text(json.dumps(data,indent=2,ensure_ascii=False),encoding='utf-8'); os.chmod(tmp,0o600); tmp.replace(LOCAL)
 
 def send_generic_udp(key, value, cid, name):
     cfg=load_json(CONFIG,{})
@@ -218,6 +224,51 @@ def characteristic_index():
     chars=load_json(CHARS,[])
     return {str(c.get('id')):c for c in chars if isinstance(c,dict) and c.get('id')} if isinstance(chars,list) else {}
 
+def initialize_actor_mapping():
+    """Auto-map only unique names or a single Cloud actor to a single HAP cover."""
+    state=load_json(STATE,{})
+    chars=load_json(CHARS,[])
+    actors=cloud_actors(state)
+    targets=hap_targets(chars)
+    if not actors or not targets: return 0
+    saved=load_json(MAPPING,{})
+    # Existing manual mapping wins; never guess AIDs from index/order.
+    mapped=auto_map(saved,actors,targets,load_json(DATA/'event_accessory_metadata.json',[]))
+    if mapped != saved:
+        persist_auto_mapping(MAPPING,saved,mapped)
+    log(f'HAP ACTOR MAP INIT -> {len(mapped)}/{len(actors)} Cloud-Aktor(en), {len(targets)} beschreibbare HAP-Accessory(s)')
+    return len(mapped)
+
+
+def observe_manual_learning(aid,cid,name,value):
+    """Observe movement only; user must explicitly confirm a proposed assignment."""
+    if name not in ('position.current','position.target','position.state'): return
+    probe=load_json(MANUAL_LEARN,{})
+    if not isinstance(probe,dict) or not probe: return
+    now=time.time()
+    if now>float(probe.get('expires_at',0)):
+        MANUAL_LEARN.unlink(missing_ok=True)
+        return
+    aid=str(aid)
+    target_set=hap_targets(load_json(CHARS,[]))
+    if aid not in target_set: return
+    observed=probe.get('observed_aids',{})
+    if not isinstance(observed,dict): observed={}
+    entry=observed.get(aid,{})
+    # This is a proposal only: a single event inside the short user-armed
+    # observation window is enough to offer manual confirmation. AID is never
+    # assigned automatically. A full resync may also emit values; warn users
+    # to move only the requested device and confirm the accessory.
+    if now >= float(probe.get('started_at',0)):
+        entry['changed']=True
+    entry['last_value']=str(value)
+    entry['last_at']=int(now)
+    observed[aid]=entry
+    probe['observed_aids']=observed
+    probe['candidate_aids']=[a for a,e in observed.items() if e.get('changed')]
+    atomic_json(MANUAL_LEARN,probe)
+
+
 def learn_mapping(aid, raw):
     """Correlate a pending cloud command with the matching HAP target event.
 
@@ -246,6 +297,13 @@ def learn_mapping(aid, raw):
     # without guessing from AID order. The displaced device becomes deliberately
     # unmapped and will be learned again on its next cloud-fallback command.
     existing=mapping.get(str(aid))
+    # A user's explicit choice always wins over a later cloud-correlation guess.
+    if isinstance(existing,dict) and existing.get('method') in ('manual','movement_confirmed') and existing.get('device_key')!=device_key:
+        log(f'HAP MAP LEARN SKIP -> AID {aid} ist manuell {existing.get("device_key")} zugeordnet')
+        return False
+    if any(isinstance(e,dict) and e.get('device_key')==device_key and e.get('method') in ('manual','movement_confirmed') and str(a)!=str(aid) for a,e in mapping.items()):
+        log(f'HAP MAP LEARN SKIP -> {device_key} besitzt bereits eine manuelle Zuordnung')
+        return False
     displaced=None
     if isinstance(existing,dict) and existing.get('device_key') not in (None,'',device_key):
         displaced=str(existing.get('device_key'))
@@ -259,26 +317,28 @@ def learn_mapping(aid, raw):
     if removed:
         log(f'HAP MAP CORRECT -> {device_key}: alte AID-Zuordnung(en) {", ".join(removed)} entfernt')
 
-    mapping[str(aid)]={'device_key':device_key,'position_key':position_key,'learned_at':int(now),'method':'command_event_correlation_corrected' if displaced or removed else 'command_event_correlation'}
+    mapping[str(aid)]={'device_key':device_key,'position_key':position_key,'learned_at':int(now),'method':'command_event_correlation_corrected' if displaced or removed else 'command_event_correlation', 'pair_fingerprint':pairing_fingerprint()}
     MAPPING.parent.mkdir(parents=True,exist_ok=True)
     tmp=MAPPING.with_suffix('.json.tmp')
     tmp.write_text(json.dumps(mapping,indent=2,ensure_ascii=False),encoding='utf-8')
-    os.chmod(tmp,0o664); tmp.replace(MAPPING)
+    os.chmod(tmp,0o600); tmp.replace(MAPPING)
     try: LEARN.unlink()
     except Exception: pass
     log(f'HAP MAP LEARNED -> {device_key} = AID {aid} (target={target})')
     return True
 
 def mapped_position_key(aid):
-    # KIX compatibility: one cloud actuator remains unambiguous regardless of HAP AID.
     state=load_json(STATE,{})
-    values=state.get('values',{}) if isinstance(state,dict) else {}
-    keys=[k for k in values if str(k).startswith('module.') and str(k).endswith('.position')]
-    if len(keys)==1: return keys[0]
-    # Multi-actuator KIG: never guess. Mapping is deliberately not inferred from AID order.
-    mapping=load_json(MAPPING,{})
-    key=(mapping.get(str(aid)) or {}).get('position_key') if isinstance(mapping,dict) else None
-    return key if key in keys else None
+    actors=cloud_actors(state)
+    targets=hap_targets(load_json(CHARS,[]))
+    aid=str(aid)
+    if aid not in targets: return None
+    mapping=valid_mapping(load_json(MAPPING,{}),actors,targets)
+    if aid in mapping: return mapping[aid]['position_key']
+    # One-to-one fallback is only safe with one actual HAP cover, never if
+    # there are multiple HAP accessories but only one Cloud actuator.
+    if len(actors)==1 and len(targets)==1: return next(iter(actors.values()))['position_key']
+    return None
 
 def send_position_udp_for_aid(aid,value,source):
     key=mapped_position_key(aid)
@@ -324,15 +384,10 @@ def handle_event(cid, raw):
     name=str(meta.get('name','')).strip().lower()
     try: aid=int(meta.get('aid',str(cid).split('.')[0]))
     except Exception: return
-    # Dynamic per-accessory handling. No fixed 3.10/3.11/3.12 assumption.
-    byname={}
-    for k,c in characteristic_index().items():
-        try:
-            if int(c.get('aid'))==aid: byname[str(c.get('name','')).strip().lower()]=k
-        except Exception: pass
-    target_id=byname.get('position.target'); current_id=byname.get('position.current'); state_id=byname.get('position.state')
-    # Generic Local-first path for every safely identifiable non-position value.
-    # Unknown/ambiguous characteristics stay inventoried but are never guessed onto a cloud key.
+    if name in ('position.current','position.target','position.state'):
+        observe_manual_learning(aid,cid,name,raw)
+    if name in ('position.current','position.state'):
+        observe_hap_movement(DATA,aid,name,raw)
     if not name.startswith('position.'):
         key=resolved_local_key(cid,name,aid)
         if key:
@@ -341,50 +396,97 @@ def handle_event(cid, raw):
             send_generic_udp(key,value,cid,name)
         return
     if name=='position.target':
+        # Target position is the requested destination, never the measured
+        # position; KIG may report this well before/after movement.
         if str(raw).lower() not in ('null','none',''):
-            learned=learn_mapping(aid,raw)
-            send_position_udp_for_aid(aid,raw,'target' + ('-learned' if learned else ''))
-        elif current_id and current_id in EVENT_VALUES:
-            send_position_udp_for_aid(aid,EVENT_VALUES[current_id],'current-fallback')
+            learn_mapping(aid,raw)
+        return
+    if name=='position.current':
+        current=normalize_local_value(name,raw)
     elif name=='position.state':
-        try: state=int(float(raw))
-        except (TypeError,ValueError): return
-        if state==2 and current_id and current_id in EVENT_VALUES:
-            send_position_udp_for_aid(aid,EVENT_VALUES[current_id],'current-final')
-    elif name=='position.current':
-        state=EVENT_VALUES.get(state_id) if state_id else None
-        target=EVENT_VALUES.get(target_id) if target_id else None
-        if str(target).lower() in ('null','none',''):
-            send_position_udp_for_aid(aid,raw,'current-fallback')
-        elif str(state) in ('2','2.0'):
-            send_position_udp_for_aid(aid,raw,'current-final')
+        # A state event alone has no numerical position. Re-use a previously
+        # observed measured position, not the requested target.
+        if str(raw) not in ('2','2.0'): return
+        byname={str(c.get('name','')).lower():c.get('id') for c in characteristic_index().values()
+                if str(c.get('aid',''))==str(aid)}
+        current_id=byname.get('position.current')
+        if not current_id or current_id not in EVENT_VALUES: return
+        current=normalize_local_value('position.current',EVENT_VALUES[current_id])
+    else: return
+    try:
+        number=float(current)
+        if not 0 <= number <= 100: return
+    except (ValueError,TypeError): return
+    key=mapped_position_key(aid)
+    if not key:
+        log(f'POSITION UNMAPPED -> AID {aid} current={current}')
+        return
+    save_local_value(key,current,cid,'position.current',aid)
+    send_position_udp_for_aid(aid,current,'current' if name=='position.current' else 'current-final')
 
 def run_once(ids):
+    """Receive JSON lines produced by the pinned aiohomekit backend.
+
+    The child can run for days. Never put its stderr on an unread PIPE:
+    a full OS pipe would deadlock the child and silently stop events.
+    """
     global CHILD
-    cmd=[sys.executable,'-u','-m','homekit.get_events','-f',str(PAIR),'-a',ALIAS]
-    for cid in ids: cmd += ['-c',cid]
-    log('SUBSCRIBE -> '+', '.join(ids)); save(running=True,state='subscribing',characteristics=len(ids),error='')
-    CHILD=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
-    assert CHILD.stdout is not None
-    for line in CHILD.stdout:
-        if STOP: break
-        line=line.strip()
-        if not line: continue
-        m=re.search(r'event for\s+(\d+\.\d+):\s*(.*)',line,re.I)
-        if m:
-            cid=m.group(1); raw=m.group(2)
-            log('RECEIVE '+cid+' = '+raw); save(running=True,state='connected',last_event_at=int(time.time()),last_characteristic=cid,last_value=raw)
-            try: handle_event(cid,raw)
-            except Exception as e: log('UDP FEHLER -> '+str(e))
-        else:
-            log('HAP '+line); save(running=True,state='connected',last_hap_message=line[:500])
-    if STOP and CHILD.poll() is None:
-        try: CHILD.terminate(); CHILD.wait(timeout=5)
-        except Exception:
-            try: CHILD.kill()
-            except: pass
-    rc=CHILD.wait(); CHILD=None
-    return rc
+    venv_python=DATA/'hap_venv/bin/python'
+    if not venv_python.exists():
+        raise RuntimeError('aiohomekit-Umgebung fehlt; dependencies_aio.log prüfen')
+    cmd=[str(venv_python),'-u',str(Path(__file__).resolve().parent/'aio_hap.py'),'events','--ids']+ids
+    log('SUBSCRIBE -> '+', '.join(ids))
+    save(running=True,state='subscribing',characteristics=len(ids),error='')
+    subscribed=False
+    with tempfile.TemporaryFile(mode='w+t',encoding='utf-8') as stderr_file:
+        CHILD=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=stderr_file,text=True,bufsize=1)
+        try:
+            assert CHILD.stdout is not None
+            for line in CHILD.stdout:
+                if STOP: break
+                line=line.strip()
+                if not line: continue
+                try: msg=json.loads(line)
+                except json.JSONDecodeError:
+                    log('HAP non-JSON response')
+                    continue
+                if 'id' in msg and 'value' in msg:
+                    cid=msg['id']; value=msg['value']
+                    raw=json.dumps(value,ensure_ascii=False) if isinstance(value,(list,dict)) else str(value)
+                    log('RECEIVE '+cid+' = '+raw)
+                    save(running=True,state='connected' if subscribed else 'subscribing',last_event_at=int(time.time()),last_characteristic=cid,last_value=raw)
+                    try: handle_event(cid,raw)
+                    except Exception as exc: log('UDP FEHLER -> '+str(exc))
+                elif msg.get('status')=='subscribed':
+                    if int(msg.get('count',0)) <= 0:
+                        raise RuntimeError('HAP meldet kein bestätigtes Event-Abonnement')
+                    subscribed=True
+                    save(running=True,state='connected',last_connected_at=int(time.time()))
+                elif msg.get('error'):
+                    raise RuntimeError('HAP: '+str(msg['error'])[:500])
+                else:
+                    log('HAP INFO -> '+str(msg)[:300])
+            if STOP and CHILD.poll() is None:
+                try: CHILD.terminate(); CHILD.wait(timeout=5)
+                except Exception:
+                    try: CHILD.kill()
+                    except Exception: pass
+            rc=CHILD.wait()
+            if rc!=0:
+                stderr_file.flush()
+                stderr_file.seek(0)
+                err=stderr_file.read()[-750:]
+                if err: log('HAP BACKEND FEHLER -> '+err.replace('\n',' '))
+            return rc
+        finally:
+            if CHILD is not None:
+                if CHILD.poll() is None:
+                    try: CHILD.terminate(); CHILD.wait(timeout=5)
+                    except Exception:
+                        try: CHILD.kill(); CHILD.wait(timeout=5)
+                        except Exception: pass
+                CHILD=None
+
 
 def main():
     PID.parent.mkdir(parents=True,exist_ok=True); PID.write_text(str(os.getpid()))
@@ -392,6 +494,7 @@ def main():
         ids=load_ids()
         if not ids: raise RuntimeError('Keine eventfähigen Characteristics gefunden. Zuerst Event-Characteristics lesen.')
         prepare_local_mappings()
+        initialize_actor_mapping()
         log('LISTENER START -> '+str(len(ids))+' Characteristics werden abonniert'); save(running=True,started_at=int(time.time()),characteristics=len(ids),mode='local-first',state='starting',error='')
         attempt=0
         while not STOP:
@@ -401,8 +504,9 @@ def main():
                 if STOP: break
                 msg='HomeKit Eventprozess beendet, Code '+str(rc)
             except Exception as e: msg=str(e)
-            log('RECONNECT -> '+msg+'; neuer Versuch in 5 s'); save(running=True,state='reconnecting',error=msg,error_at=int(time.time()),reconnect_attempt=attempt)
-            for _ in range(5):
+            backoff=min(300,5*(2**min(attempt-1,6)))
+            log('RECONNECT -> '+msg+'; neuer Versuch in '+str(backoff)+' s'); save(running=True,state='reconnecting',error=msg,error_at=int(time.time()),reconnect_attempt=attempt)
+            for _ in range(backoff):
                 if STOP: break
                 time.sleep(1)
         save(running=False,state='stopped',stopped_at=int(time.time()))

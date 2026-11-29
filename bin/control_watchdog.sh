@@ -23,6 +23,21 @@ if [ -f "$pidfile" ]; then
   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then exit 0; fi
   rm -f "$pidfile"
 fi
-LBPCONFIGDIR="$LBROOT/config/plugins/$PLUGIN" LBPDATADIR="$DATA" LBPLOGDIR="$LOG" \
-  nohup python3 "$BIN/control_listener.py" </dev/null >>"$LOG/control_listener.stderr.log" 2>&1 &
+# The upgrade hook runs as root, but the persistent listener must be owned by
+# loxberry just like the cron/watchdog process after a normal restart.
+if [ "$(id -u)" = 0 ]; then
+  if ! command -v runuser >/dev/null 2>&1; then
+    echo "VELUX UDP: runuser fehlt; kein Listener-Start mit Root-Rechten" >&2
+    exit 1
+  fi
+  # Shell redirection runs as root, so pre-create the target under the owner
+  # needed for subsequent watchdog starts by the loxberry cron user.
+  touch "$LOG/control_listener.stderr.log" || exit 1
+  chown loxberry:loxberry "$LOG/control_listener.stderr.log" || exit 1
+  LBPCONFIGDIR="$LBROOT/config/plugins/$PLUGIN" LBPDATADIR="$DATA" LBPLOGDIR="$LOG" \
+    nohup runuser -u loxberry -- python3 "$BIN/control_listener.py" </dev/null >>"$LOG/control_listener.stderr.log" 2>&1 &
+else
+  LBPCONFIGDIR="$LBROOT/config/plugins/$PLUGIN" LBPDATADIR="$DATA" LBPLOGDIR="$LOG" \
+    nohup python3 "$BIN/control_listener.py" </dev/null >>"$LOG/control_listener.stderr.log" 2>&1 &
+fi
 exit 0

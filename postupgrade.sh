@@ -9,10 +9,35 @@ for area in config data log; do
     DEST="$LBROOT/$area/plugins/$PLUGIN_FOLDER"
     if [ -d "$SRC" ]; then
         mkdir -p "$LBROOT/$area/plugins"
-        rm -rf "$DEST"
-        cp -a "$SRC" "$DEST"
+        # Do NOT delete persistent data before copying it back. A power loss or
+        # full filesystem must never turn a valid backup into a missing config.
+        # Merge with the freshly installed directory and retain the snapshot
+        # until the full restore and file checks have finished.
+        mkdir -p "$DEST"
+        cp -a "$SRC"/. "$DEST"/
     fi
 done
+
+# Keep a persistent private rollback snapshot of original stable credentials
+# and actuator mapping. The temporary installer backup is removed at the end.
+# This snapshot is never automatically restored over newer working credentials.
+OLDPAIR="$LBROOT/config/plugins/$PLUGIN_FOLDER/homekit_pairing.json"
+SNAP="$LBROOT/config/plugins/$PLUGIN_FOLDER/.migration_backup_stable_1_5_0"
+if [ -f "$OLDPAIR" ] && [ ! -L "$OLDPAIR" ] && [ ! -e "$SNAP" ]; then
+    ( umask 077
+      mkdir -m 700 "$SNAP"
+      cp -p "$OLDPAIR" "$SNAP/homekit_pairing.json"
+      chmod 600 "$SNAP/homekit_pairing.json"
+      for path in "$LBROOT/config/plugins/$PLUGIN_FOLDER/config.json" \
+                  "$LBROOT/config/plugins/$PLUGIN_FOLDER/tokens.json" \
+                  "$LBROOT/data/plugins/$PLUGIN_FOLDER/hap_device_mapping.json"; do
+          if [ -f "$path" ] && [ ! -L "$path" ]; then
+              cp -p "$path" "$SNAP/$(basename "$path")"
+              chmod 600 "$SNAP/$(basename "$path")"
+          fi
+      done
+    )
+fi
 
 # Refresh the central plugin metadata after restoring persistent configuration.
 # This prevents an older backed-up plugin.cfg from surviving an update.
@@ -32,7 +57,6 @@ if [ ! -f "$LBROOT/config/plugins/$PLUGIN_FOLDER/config.json" ] && [ -f "$BACKUP
     cp -a "$BACKUP/config.json" "$LBROOT/config/plugins/$PLUGIN_FOLDER/config.json"
 fi
 
-rm -rf "$BACKUP"
 # Make sure new files remain executable after restoring persistent areas.
 chmod +x "$LBROOT/webfrontend/htmlauth/plugins/$PLUGIN_FOLDER/index.cgi" \
          "$LBROOT/bin/plugins/$PLUGIN_FOLDER/worker.py" \
@@ -41,6 +65,7 @@ chmod +x "$LBROOT/webfrontend/htmlauth/plugins/$PLUGIN_FOLDER/index.cgi" \
          "$LBROOT/bin/plugins/$PLUGIN_FOLDER/loxberry_bridge.pl" 2>/dev/null || true
 echo "VELUX Active Connect: bestehende Konfiguration und Plugin-Daten wiederhergestellt."
 chown -R loxberry:loxberry "$LBROOT/config/plugins/$PLUGIN_FOLDER" "$LBROOT/data/plugins/$PLUGIN_FOLDER" "$LBROOT/log/plugins/$PLUGIN_FOLDER" 2>/dev/null || true
+chmod 750 "$LBROOT/config/plugins/$PLUGIN_FOLDER" "$LBROOT/data/plugins/$PLUGIN_FOLDER" "$LBROOT/log/plugins/$PLUGIN_FOLDER" 2>/dev/null || true
 # Keep dashboard icon resolution compatible with both folder and plugin name.
 ICON_BASE="$LBROOT/webfrontend/html/system/images/icons"
 ICON_SRC="$ICON_BASE/$PLUGIN_FOLDER"
@@ -60,9 +85,13 @@ chmod +x "$LBROOT/bin/plugins/$PLUGIN_FOLDER/velux_scheduler.py" 2>/dev/null || 
 # Dependencies for signed VELUX gateway control. Do not rely on ZIP file modes.
 chmod +x "$LBROOT/bin/plugins/$PLUGIN_FOLDER/install_dependencies.sh" 2>/dev/null || true
 "$LBROOT/bin/plugins/$PLUGIN_FOLDER/install_dependencies.sh" "$@" || true
-# Optional local HAP eventstream dependency
-python3 -c "import homekit" >/dev/null 2>&1 || (python3 -m pip install --break-system-packages "homekit[IP]" || python3 -m pip install "homekit[IP]" || true)
+# Install local HAP dependencies into persistent plugin data, and log failures.
+chmod +x "$LBROOT/bin/plugins/$PLUGIN_FOLDER/install_aio_hap.sh" 2>/dev/null || true
+if ! "$LBROOT/bin/plugins/$PLUGIN_FOLDER/install_aio_hap.sh" "$@"; then
+    echo "WARNUNG: HomeKit-Abhängigkeiten fehlen. Details: $LBROOT/log/plugins/$PLUGIN_FOLDER/dependencies_aio.log" >&2
+fi
 chmod +x "$LBROOT/bin/plugins/$PLUGIN_FOLDER/event_setup.py" "$LBROOT/bin/plugins/$PLUGIN_FOLDER/event_listener.py" "$LBROOT/bin/plugins/$PLUGIN_FOLDER/event_watchdog.sh" 2>/dev/null || true
+chmod +x "$LBROOT/bin/plugins/$PLUGIN_FOLDER/hap_migration_worker.py" 2>/dev/null || true
 
 chmod +x "$LBROOT/bin/plugins/$PLUGIN_FOLDER/control_listener.py"          "$LBROOT/bin/plugins/$PLUGIN_FOLDER/control_watchdog.sh"          "$LBROOT/bin/plugins/$PLUGIN_FOLDER/control_cli.py" 2>/dev/null || true
 
@@ -109,4 +138,7 @@ rm -f "$LBROOT/data/plugins/$PLUGIN_FOLDER/control_listener.pid" \
 "$LBROOT/bin/plugins/$PLUGIN_FOLDER/control_watchdog.sh" >/dev/null 2>&1 || true
 "$LBROOT/bin/plugins/$PLUGIN_FOLDER/event_watchdog.sh" >/dev/null 2>&1 || true
 
+# Remove the sensitive temporary snapshot only when the restore completed.
+# Until now any failure leaves it available for manual recovery.
+rm -rf -- "$BACKUP"
 exit 0

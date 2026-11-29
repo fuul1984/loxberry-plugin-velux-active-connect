@@ -6,6 +6,16 @@ CFG="$LBROOT/config/plugins/$PLUGIN_FOLDER"
 DATA="$LBROOT/data/plugins/$PLUGIN_FOLDER"
 LOG="$LBROOT/log/plugins/$PLUGIN_FOLDER"
 TEMPLATE="$LBROOT/templates/plugins/$PLUGIN_FOLDER/default.json"
+# LoxBerry can invoke postinstall.sh during an upgrade before postupgrade.sh
+# restores the persistent data/ directory. In that phase hap_venv is still
+# absent and installing aiohomekit would waste time and alter the upgrade
+# sequence. preupgrade.sh creates this exact private backup marker; the
+# postupgrade hook restores the data and performs the dependency check once.
+TMPID="${1:-}"
+if [ -n "$TMPID" ] && [ -d "/tmp/${TMPID}_${PLUGIN_FOLDER}_upgrade" ]; then
+    echo "VELUX Active Connect: Upgrade erkannt; postinstall-Abhaengigkeiten uebersprungen (postupgrade prueft nach Wiederherstellung)."
+    exit 0
+fi
 mkdir -p "$CFG" "$DATA" "$LOG"
 
 # Keep the package plugin.cfg as the central runtime version source.
@@ -59,8 +69,11 @@ chmod +x "$LBROOT/bin/plugins/$PLUGIN_FOLDER/velux_scheduler.py" 2>/dev/null || 
 # assumed to survive ZIP extraction, so make the installer executable first.
 chmod +x "$LBROOT/bin/plugins/$PLUGIN_FOLDER/install_dependencies.sh" 2>/dev/null || true
 "$LBROOT/bin/plugins/$PLUGIN_FOLDER/install_dependencies.sh" "$@" || true
-# Optional local HAP eventstream dependency
-python3 -c "import homekit" >/dev/null 2>&1 || (python3 -m pip install --break-system-packages "homekit[IP]" || python3 -m pip install "homekit[IP]" || true)
+# Install local HAP dependencies into persistent plugin data, and log failures.
+chmod +x "$LBROOT/bin/plugins/$PLUGIN_FOLDER/install_aio_hap.sh" 2>/dev/null || true
+if ! "$LBROOT/bin/plugins/$PLUGIN_FOLDER/install_aio_hap.sh" "$@"; then
+    echo "WARNUNG: HomeKit-Abhängigkeiten fehlen. Details: $LBROOT/log/plugins/$PLUGIN_FOLDER/dependencies_aio.log" >&2
+fi
 chmod +x "$LBROOT/bin/plugins/$PLUGIN_FOLDER/event_setup.py" "$LBROOT/bin/plugins/$PLUGIN_FOLDER/event_listener.py" "$LBROOT/bin/plugins/$PLUGIN_FOLDER/event_watchdog.sh" 2>/dev/null || true
 chmod +x "$LBROOT/bin/plugins/$PLUGIN_FOLDER/control_cli.py" 2>/dev/null || true
 

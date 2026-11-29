@@ -33,24 +33,7 @@ if [ -n "$version" ]; then
   exit 0
 fi
 
-echo "Debian-Paket nicht ausreichend/verfügbar. Versuche pip-Fallback ..."
-
-if ! python3 -m pip --version >/dev/null 2>&1; then
-  if command -v apt-get >/dev/null 2>&1; then
-    apt-get install -y python3-pip || true
-  fi
-fi
-
-if python3 -m pip --version >/dev/null 2>&1; then
-  python3 -m pip install --break-system-packages cryptography || \
-  python3 -m pip install cryptography || true
-fi
-
-version="$(check_crypto || true)"
-if [ -n "$version" ]; then
-  echo "cryptography erfolgreich über pip installiert: $version"
-  exit 0
-fi
-
-echo "FEHLER: cryptography konnte nicht automatisch installiert werden."
+echo "WARNUNG: cryptography ist nicht im System-Python verfügbar."
+echo "Keine pip-Installation ins System-Python (PEP 668 / --break-system-packages)."
+echo "Bitte Debian-Paket python3-cryptography für die verwendete Python-Version prüfen."
 exit 1

@@ -43,8 +43,13 @@ if [ -f "$PIDFILE" ]; then
     rm -f "$PIDFILE"
 fi
 
-rm -rf "$BACKUP"
-mkdir -p "$BACKUP"
+# Never overwrite an existing backup, and restrict access to credentials.
+umask 077
+if [ -e "$BACKUP" ]; then
+    echo "Upgrade-Sicherungsverzeichnis existiert bereits: $BACKUP" >&2
+    exit 1
+fi
+mkdir -m 700 -p "$BACKUP"
 
 # Extra safety copy of the complete plugin configuration.
 # This includes UDP message selections and all UDP send settings.

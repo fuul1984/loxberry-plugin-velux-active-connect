@@ -175,7 +175,7 @@ def _execute_cloud_unlocked(cfg,device_key,command,value):
             # OPEN into the existing signed fallback by treating that known
             # normal-path failure locally. POSITION keeps its proven behaviour.
             if command == "open" and is_window:
-                log("CONTROL KIG300 OPEN: direkter signierter Fensterpfad target=100")
+                log("CONTROL CLOUD OPEN: direkter signierter Fensterpfad target=100")
                 raise VeluxError("setstate API-Fehler: [{'code': 9, 'id': 'kig300-open-direct'}]")
             if command == "position":
                 log("CONTROL DIAG: normaler setstate wird versucht")
@@ -201,7 +201,7 @@ def _execute_cloud_unlocked(cfg,device_key,command,value):
             # send an automatic retry; return the original API error instead.
             is_code6=("code': 6" in errtxt or '"code":6' in errtxt or '"code": 6' in errtxt)
             if is_code6 and command in ("open","position") and is_window:
-                log("CONTROL KIG300 SCHUTZ: Code 6 erkannt – kein automatischer Retry")
+                log("CONTROL CLOUD SCHUTZ: Code 6 erkannt – kein automatischer Retry")
                 raise
 
             if not is_window or not needs_signed or not signing.get("sign_key_id") or not signing.get("hash_sign_key"):
@@ -215,7 +215,7 @@ def _execute_cloud_unlocked(cfg,device_key,command,value):
                 all_devices=state.get("devices",[]) if isinstance(state.get("devices"),list) else []
                 gateway_state=next((x for x in all_devices if str(x.get("id",""))==str(bridge)), {})
                 log(
-                    "CONTROL KIG300 DIAG PRE: "
+                    "CONTROL CLOUD DIAG PRE: "
                     f"home_id={d.get('home_id','')}, device_id={d.get('id','')}, bridge_id={bridge}, "
                     f"device_position={d.get('position',d.get('current_position','?'))}, device_mode={d.get('mode','?')}, "
                     f"device_reachable={d.get('reachable','?')}, gateway_reachable={gateway_state.get('reachable','?')}, "
@@ -230,7 +230,7 @@ def _execute_cloud_unlocked(cfg,device_key,command,value):
                 hash_key=str(signing.get("hash_sign_key","") or "")
                 hash_key_fp=hashlib.sha256(hash_key.encode("utf-8")).hexdigest()[:16] if hash_key else "-"
                 log(
-                    "CONTROL KIG300 KEYDIAG: "
+                    "CONTROL CLOUD KEYDIAG: "
                     f"sign_key_id={signing.get('sign_key_id','')}, hash_key_sha256_16={hash_key_fp}, "
                     f"hash_key_len={len(hash_key)}, gateway_id={signing.get('gateway_id','')}"
                 )
@@ -250,7 +250,7 @@ def _execute_cloud_unlocked(cfg,device_key,command,value):
                 response=signed_position(t["access_token"],d.get("home_id",""),d.get("id",""),bridge,pos,
                                          signing["sign_key_id"],signing["hash_sign_key"])
                 diag=response.get("_loxberry_sign_diag",{}) if isinstance(response,dict) else {}
-                log(f"CONTROL KIG300 DIAG: signed OK timestamp={diag.get('timestamp','?')}, nonce={diag.get('nonce','?')}, target={diag.get('target_position',pos)}, duration_ms={int((time.time()-request_started)*1000)}")
+                log(f"CONTROL CLOUD DIAG: signed OK timestamp={diag.get('timestamp','?')}, nonce={diag.get('nonce','?')}, target={diag.get('target_position',pos)}, duration_ms={int((time.time()-request_started)*1000)}")
                 result="akzeptiert (signiert)"
                 if command in ("open","position"):
                     log("CONTROL DIAG: signierter setstate akzeptiert")
@@ -262,7 +262,7 @@ def _execute_cloud_unlocked(cfg,device_key,command,value):
                 # KIG-300: code 28 has repeatedly remained code 28 after a freshly
                 # signed retry. Do not send a second command to the gateway; keep the
                 # diagnostic evidence and return the original error instead.
-                log(f"CONTROL KIG300 DIAG: signed FEHLER code=28, local_epoch={int(time.time())}, device_id={d.get('id','')}, bridge_id={bridge}, target={pos}; kein automatischer Retry")
+                log(f"CONTROL CLOUD DIAG: signed FEHLER code=28, local_epoch={int(time.time())}, device_id={d.get('id','')}, bridge_id={bridge}, target={pos}; kein automatischer Retry")
                 raise
         return result,d
     return ("akzeptiert" if response.get("status") in (None,"ok") else str(response.get("status"))),d
@@ -282,13 +282,13 @@ def execute(cfg,device_key,command,value):
                 break
             except BlockingIOError:
                 if not waited:
-                    log("CONTROL KIG300 API-SCHUTZ: Worker/API-Zugriff aktiv - Steuerbefehl wartet")
+                    log("CONTROL VELUX API-SCHUTZ: Worker/API-Zugriff aktiv - Steuerbefehl wartet")
                     waited=True
                 if time.monotonic() >= deadline:
                     raise RuntimeError("VELUX API ist noch beschäftigt. Bitte Steuerbefehl erneut versuchen.")
                 time.sleep(0.25)
         if waited:
-            log("CONTROL KIG300 API-SCHUTZ: API frei - Steuerbefehl wird jetzt ausgeführt")
+            log("CONTROL VELUX API-SCHUTZ: API frei - Steuerbefehl wird jetzt ausgeführt")
         # Productive control routing. Automation and STOP stay on the proven cloud path.
         if command not in ("open", "close", "position"):
             result, dev = _execute_cloud_unlocked(cfg,device_key,command,value)
@@ -308,15 +308,18 @@ def execute(cfg,device_key,command,value):
                 return "ignoriert (Trigger=0)", matches[0]
             pos=100 if command=="open" else 0 if command=="close" else int(float(value))
             if not 0 <= pos <= 100: raise ValueError("Position muss 0..100 sein")
-            aid=None
-            if len(acts)>1:
-                mapping=load(HAP_MAPPING,{})
-                hits=[]
-                for ma,entry in mapping.items() if isinstance(mapping,dict) else []:
-                    if isinstance(entry,dict) and str(entry.get("device_key",""))==str(device_key): hits.append(ma)
-                if len(hits)!=1:
-                    raise RuntimeError("Direktsteuerung ist für dieses VELUX-Gerät noch nicht eindeutig gelernt")
+            from hap_mapping import cloud_actors, hap_targets, valid_mapping
+            chars=load(DATA/'event_characteristics.json',[])
+            targets=hap_targets(chars)
+            actors=cloud_actors(st)
+            mapping=valid_mapping(load(HAP_MAPPING,{}),actors,targets)
+            hits=[ma for ma,entry in mapping.items() if entry.get('device_key')==device_key]
+            if len(hits)==1:
                 aid=int(hits[0])
+            elif len(actors)==1 and len(targets)==1:
+                aid=int(next(iter(targets)))
+            else:
+                raise RuntimeError('Direktsteuerung nicht eindeutig zugeordnet. HomeKit → Gerätezuordnung öffnen')
             from hap_control_test import write_position
             out=write_position(pos,aid=aid)
             log(f"CONTROL DIRECT OK: {matches[0].get('name',device_key)} {command}={value} -> HAP {out.get('characteristic')} target={pos}")
@@ -335,7 +338,7 @@ def execute(cfg,device_key,command,value):
             if position_key not in vals:
                 candidates=[k for k in vals if str(k).startswith("module.") and str(k).endswith(".position") and str(device_key) in str(k)]
                 if len(candidates)==1: position_key=candidates[0]
-            save(HAP_LEARN,{"device_key":device_key,"position_key":position_key,"target":pos,"created_at":time.time(),"expires_at":time.time()+15},0o664)
+            save(HAP_LEARN,{"device_key":device_key,"position_key":position_key,"target":pos,"created_at":time.time(),"expires_at":time.time()+90},0o600)
             # The pending record is the only bridge between cloud fallback and HAP event
             # correlation. It is deliberately short-lived and contains no credentials.
             log(f"CONTROL HAP MAP LEARN ARM: {device_key} target={pos} -> warte auf eindeutiges Eventstream-Target")
